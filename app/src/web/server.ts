@@ -1,3 +1,4 @@
+import { renderDashboard } from './dashboard.ts';
 /**
  * Local review server for the reconciliation screen.
  * Spec: bank-and-reconciliation.md §14.1
@@ -23,6 +24,7 @@ import { bankReconciliationStatement } from '../domain/brs.ts';
 import { TEMPLATES } from '../parse/bankTemplates.ts';
 import { renderShell, renderQueue, renderImport, renderBrs, renderAccounts,
          renderCashRegister } from './views.ts';
+import { handleGst } from './gst.ts';
 import { cashRegisterCheck } from '../reports/cashRegister.ts';
 
 const PORT = Number(process.env.PORT ?? 4321);
@@ -33,14 +35,18 @@ interface Session {
   clientId: string;
   userId: string;
   clientName: string;
+  role: string;
 }
 
 async function resolveSession(): Promise<Session> {
   const r = await ownerPool.query<Session & { firm_id: string; client_id: string;
-                                              user_id: string; client_name: string }>(
+                                              user_id: string; client_name: string; user_role: string }>(
     `SELECT c.firm_id, c.id AS client_id, c.name AS client_name,
-            (SELECT id FROM users u WHERE u.firm_id = c.firm_id ORDER BY u.created_at LIMIT 1) AS user_id
-     FROM clients c ORDER BY c.created_at LIMIT 1`);
+            u.id AS user_id, u.role AS user_role
+     FROM clients c JOIN LATERAL (
+       SELECT id, role FROM users WHERE firm_id = c.firm_id AND (client_id IS NULL OR client_id = c.id)
+       ORDER BY created_at, id LIMIT 1
+     ) u ON true ORDER BY c.created_at, c.id LIMIT 1`);
   if (r.rowCount === 0) {
     throw new Error('no client found — run `npm run seed` first');
   }
@@ -48,7 +54,7 @@ async function resolveSession(): Promise<Session> {
   if (!row.user_id) throw new Error('the firm has no users — run `npm run seed` first');
   return {
     firmId: row.firm_id, clientId: row.client_id,
-    userId: row.user_id, clientName: row.client_name,
+    userId: row.user_id, clientName: row.client_name, role: row.user_role,
   };
 }
 
@@ -85,7 +91,7 @@ const html = (res: ServerResponse, code: number, body: string): void => {
     'content-security-policy':
       "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'",
     'x-content-type-options': 'nosniff',
-    'referrer-policy': 'no-referrer',
+    'referrer-policy': 'same-origin',
   });
   res.end(body);
 };
@@ -114,12 +120,29 @@ async function handle(
   const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`);
   const path = url.pathname;
   const accounts = await bankAccounts(session);
+  const gstVisible = process.env.GST_LOCAL_PREVIEW === '1' &&
+    ['ca_partner', 'ca_staff', 'owner', 'auditor'].includes(session.role);
+  const shell = (props: Omit<Parameters<typeof renderShell>[0], 'session' | 'accounts' | 'gstVisible'>) =>
+    renderShell({ session, accounts, gstVisible, ...props });
+  if (process.env.GST_LOCAL_PREVIEW === '1' && (path === '/gst' || path.startsWith('/gst/'))) {
+    if (req.method === 'POST' && (req.headers.origin !== url.origin ||
+        !req.headers['content-type']?.startsWith('application/x-www-form-urlencoded'))) {
+      return json(res, 403, { error: 'Same-origin form required' });
+    }
+    return handleGst(req, res, url, session, () => readBody(req), ['ca_partner', 'ca_staff'].includes(session.role),
+      (code, body) => html(res, code, shell({ active: 'gst', body })));
+  }
 
   // ---- pages --------------------------------------------------------------
 
-  if (req.method === 'GET' && (path === '/' || path === '/accounts')) {
-    return html(res, 200, renderShell({
-      session, accounts, active: 'accounts',
+  if (req.method === 'GET' && path === '/') {
+    const body = await renderDashboard(session, url.searchParams.get('fy') ?? '', accounts.length, gstVisible);
+    return html(res, 200, shell({ active: 'dashboard', body }));
+  }
+
+  if (req.method === 'GET' && path === '/accounts') {
+    return html(res, 200, shell({
+      active: 'accounts',
       body: renderAccounts(accounts),
     }));
   }
@@ -127,8 +150,8 @@ async function handle(
   if (req.method === 'GET' && path === '/reconcile') {
     const accountId = url.searchParams.get('account') ?? accounts[0]?.id;
     if (!accountId) {
-      return html(res, 200, renderShell({
-        session, accounts, active: 'reconcile',
+      return html(res, 200, shell({
+      active: 'reconcile',
         body: '<p class="empty">No bank account yet. Add one before reconciling.</p>',
       }));
     }
@@ -137,15 +160,15 @@ async function handle(
       bankReconciliationStatement(session.firmId, accountId,
         new Date().toISOString().slice(0, 10)),
     ]);
-    return html(res, 200, renderShell({
-      session, accounts, active: 'reconcile', accountId,
+    return html(res, 200, shell({
+      active: 'reconcile', accountId,
       body: renderQueue(queue, brs, accountId),
     }));
   }
 
   if (req.method === 'GET' && path === '/import') {
-    return html(res, 200, renderShell({
-      session, accounts, active: 'import',
+    return html(res, 200, shell({
+      active: 'import',
       body: renderImport({ accounts, banks: TEMPLATES.map((t) => t.bank) }),
     }));
   }
@@ -155,8 +178,8 @@ async function handle(
     if (!accountId) return html(res, 404, 'no account');
     const asOf = url.searchParams.get('asOf') ?? new Date().toISOString().slice(0, 10);
     const brs = await bankReconciliationStatement(session.firmId, accountId, asOf);
-    return html(res, 200, renderShell({
-      session, accounts, active: 'brs', accountId,
+    return html(res, 200, shell({
+      active: 'brs', accountId,
       body: renderBrs(brs, accountId),
     }));
   }
@@ -170,8 +193,8 @@ async function handle(
       ?? `${Number(today.slice(0, 4)) - (today.slice(5, 7) < '04' ? 1 : 0)}-04-01`;
     const to = url.searchParams.get('to') ?? today;
     const check = await cashRegisterCheck(session.firmId, session.clientId, { from, to });
-    return html(res, 200, renderShell({
-      session, accounts, active: 'cash',
+    return html(res, 200, shell({
+      active: 'cash',
       body: renderCashRegister(check, from, to),
     }));
   }
@@ -281,8 +304,8 @@ async function handle(
     }
   }
 
-  return html(res, 404, renderShell({
-    session, accounts, active: '',
+  return html(res, 404, shell({
+      active: '',
     body: `<p class="empty">No route for <code>${path.replace(/[<>&]/g, '')}</code>.</p>`,
   }));
 }

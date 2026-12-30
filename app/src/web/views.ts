@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 /**
  * Server-rendered views for the review server.
  * Spec: bank-and-reconciliation.md §14.1
@@ -15,12 +16,12 @@
 import type { QueueItem, MatchProposal } from '../domain/matching.ts';
 import type { Brs } from '../domain/brs.ts';
 
-const esc = (v: unknown): string =>
+export const esc = (v: unknown): string =>
   String(v ?? '').replace(/[&<>"']/g, (ch) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
 
 /** Indian digit grouping — 12,34,567.89, not 1,234,567.89. */
-const inr = (v: string): string => {
+export const inr = (v: string): string => {
   const neg = v.startsWith('-');
   const [whole = '0', frac = '00'] = (neg ? v.slice(1) : v).split('.');
   const last3 = whole.slice(-3);
@@ -34,13 +35,6 @@ const CSS = `
   --bg: #fbfbfa; --panel: #fff; --ink: #1a1a18; --muted: #6b6b66;
   --line: #e3e3df; --accent: #1d4ed8; --good: #0f7b3f; --warn: #9a5b00;
   --bad: #b02020; --sel: #eef2ff; --mono: ui-monospace, "SF Mono", Menlo, monospace;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17171a; --panel: #1e1e22; --ink: #e8e8e4; --muted: #9a9a94;
-    --line: #32323a; --accent: #7ea2ff; --good: #55c98a; --warn: #e0a54a;
-    --bad: #ef7676; --sel: #22283c;
-  }
 }
 * { box-sizing: border-box; }
 body {
@@ -119,35 +113,52 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 
 // ---------------------------------------------------------------------------
 
+const WORKSPACE_CSS = readFileSync(new URL('./workspace.css', import.meta.url), 'utf8');
+
 export function renderShell(a: {
   session: { clientName: string };
   accounts: Array<{ id: string; bank_name: string; last4: string }>;
   active: string;
   accountId?: string;
   body: string;
+  gstVisible?: boolean;
 }): string {
   const q = a.accountId ? `?account=${encodeURIComponent(a.accountId)}` : '';
-  const link = (href: string, key: string, label: string): string =>
-    `<a href="${href}" class="${a.active === key ? 'on' : ''}">${label}</a>`;
-
+  const link = (href: string, key: string, label: string, icon: string): string =>
+    `<a href="${href}" ${a.active === key ? 'class="on" aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</a>`;
+  const navigation = (mobile: boolean) => `<aside class="sidebar">
+    ${mobile ? '<form method="dialog" class="drawer-heading"><button>Close menu</button></form>' : ''}
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">B</span>BharatERP</a>
+    <nav aria-label="Finance navigation">
+      ${link('/', 'dashboard', 'Overview', '⌂')}
+      <span class="nav-group">Banking</span>
+      ${link('/accounts', 'accounts', 'Accounts', '▤')}
+      ${link('/import', 'import', 'Import', '⇧')}
+      ${link(`/reconcile${q}`, 'reconcile', 'Reconcile', '⇄')}
+      ${link(`/brs${q}`, 'brs', 'BRS', '▧')}
+      ${link('/cash', 'cash', 'Cash', '₹')}
+      ${a.gstVisible ? '<span class="nav-group">Tax</span>' + link('/gst', 'gst', 'GST', '%') : ''}
+    </nav>
+    <span class="sidebar-note">Local finance workspace</span>
+  </aside>`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BharatERP — ${esc(a.session.clientName)}</title>
-<style>${CSS}</style></head>
-<body>
-<header>
-  <b>BharatERP</b>
-  <span class="client">${esc(a.session.clientName)}</span>
-  <nav>
-    ${link('/accounts', 'accounts', 'Accounts')}
-    ${link('/import', 'import', 'Import')}
-    ${link(`/reconcile${q}`, 'reconcile', 'Reconcile')}
-    ${link(`/brs${q}`, 'brs', 'BRS')}
-    ${link('/cash', 'cash', 'Cash')}
-  </nav>
+<style>${CSS}
+${WORKSPACE_CSS}</style></head>
+<body><div class="workspace">
+${navigation(false)}
+<div class="workspace-content">
+<header class="workspace-top">
+  <button type="button" class="mobile-menu" aria-haspopup="dialog"
+    onclick="document.getElementById('finance-drawer').showModal()">Menu</button>
+  <div class="company"><span class="company-label">Company</span>${esc(a.session.clientName)}</div>
 </header>
 <main>${a.body}</main>
+</div></div>
+<dialog id="finance-drawer" class="drawer" aria-label="Finance navigation"
+  onclick="if (event.target === this) this.close()">${navigation(true)}</dialog>
 </body></html>`;
 }
 
