@@ -2,6 +2,10 @@
 
 This module uses Meta's official WhatsApp Business Platform Cloud API. It provides inbound text and attachment metadata, deduplicated storage, a company-scoped inbox, and operator-initiated text replies in an open customer service window. It does not process invoice files, post vouchers, send reminders, send approved templates, track delivery receipts or run AI tools yet.
 
+## Explore without Meta credentials
+
+Run the seeded local ERP with npm run web, then open http://127.0.0.1:4321/whatsapp. The WhatsApp navigation is visible to the supported local roles by default, unless WHATSAPP_LOCAL_PREVIEW=0. Incomplete or mismatched configuration opens a clearly labeled synthetic demo inbox. Demo replies only modify the current page, cannot call the live send route, and are never saved. Connection setup displays presence of environment variable groups, not credentials or provider verification. When valid company-scoped configuration is present the live inbox is the default, with a separate demo toggle. Use the search, Needs reply and Documents filters to explore messages and metadata. The preview includes no AI processing or file download.
+
 ## Setup
 
 1. Back up your development database, check out the whatsapp branch and run npm install and npm run migrate from app.
