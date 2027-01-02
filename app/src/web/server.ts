@@ -1,7 +1,7 @@
 import { renderDashboard } from './dashboard.ts';
 import { whatsappConfig } from '../domain/whatsapp.ts';
-import { replyToWhatsApp } from '../domain/whatsappInbox.ts';
-import { renderWhatsApp } from './whatsapp.ts';
+import { readInbox, replyToWhatsApp } from '../domain/whatsappInbox.ts';
+import { configChecks, demoWhatsAppRows, renderWhatsApp } from './whatsapp.ts';
 /**
  * Local review server for the reconciliation screen.
  * Spec: bank-and-reconciliation.md §14.1
@@ -125,28 +125,45 @@ async function handle(
   const accounts = await bankAccounts(session);
   const gstVisible = process.env.GST_LOCAL_PREVIEW === '1' &&
     ['ca_partner', 'ca_staff', 'owner', 'auditor'].includes(session.role);
-  const whatsappVisible = process.env.WHATSAPP_LOCAL_PREVIEW === '1' &&
+  const whatsappVisible = process.env.WHATSAPP_LOCAL_PREVIEW !== '0' &&
     ['ca_partner', 'ca_staff', 'owner', 'auditor'].includes(session.role);
   const shell = (props: Omit<Parameters<typeof renderShell>[0], 'session' | 'accounts' | 'gstVisible' | 'whatsappVisible'>) =>
     renderShell({ session, accounts, gstVisible, whatsappVisible, ...props });
   if (whatsappVisible && (path === '/whatsapp' || path === '/whatsapp/reply')) {
     const canWrite = ['ca_partner','ca_staff','owner'].includes(session.role);
+    let cfg: ReturnType<typeof whatsappConfig> | undefined;
     try {
-      const cfg = whatsappConfig();
-      if (req.method === 'GET' && path === '/whatsapp') {
-        return html(res, 200, shell({ active: 'whatsapp', body: await renderWhatsApp(cfg,session,canWrite,url.searchParams.get('sent') === '1') }));
+      const candidate = whatsappConfig();
+      if (candidate.firmId === session.firmId && candidate.clientId === session.clientId) cfg = candidate;
+    } catch { /* An incomplete setup is a normal preview state. */ }
+    if (req.method === 'GET' && path === '/whatsapp') {
+      const demo = !cfg || url.searchParams.get('mode') === 'demo';
+      const tab = url.searchParams.get('tab') ?? '';
+      let rows = demo ? demoWhatsAppRows() : [];
+      let error = false;
+      if (!demo && cfg && tab !== 'setup') {
+        try { rows = await readInbox(cfg,session); } catch { error = true; }
       }
-      if (req.method === 'POST' && path === '/whatsapp/reply') {
-        if (!canWrite || req.headers.origin !== url.origin ||
-            !req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) return json(res,403,{error:'Same-origin authorized form required'});
-        const data = new URLSearchParams(await readBody(req));
-        await replyToWhatsApp(cfg, session, data.get('recipient') ?? '', data.get('body') ?? '');
-        res.writeHead(303,{location:'/whatsapp?sent=1'}); res.end(); return;
-      }
-      return json(res,405,{error:'Method not allowed'});
-    } catch {
-      return html(res,400,shell({active:'whatsapp',body:'<h1>WhatsApp unavailable</h1><p class="msg warn">Check configuration, company access and reply window. If a send failed, check the provider before retrying.</p><a href="/whatsapp">Back to inbox</a>'}));
+      return html(res,200,shell({active:'whatsapp',body:renderWhatsApp({
+        rows, demo, configured:Boolean(cfg), canWrite, tab, error,
+        allowedSenders:cfg?.senders, configChecks:configChecks(),
+        contact:url.searchParams.get('contact') ?? '', query:url.searchParams.get('q') ?? '',
+        filter:url.searchParams.get('filter') ?? '', sent:url.searchParams.get('sent') === '1',
+      })}));
     }
+    if (req.method === 'POST' && path === '/whatsapp/reply') {
+      if (!cfg || !canWrite || req.headers.origin !== url.origin ||
+          !req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) return json(res,403,{error:'Same-origin authorized live form required'});
+      try {
+        const data = new URLSearchParams(await readBody(req));
+        const recipient = data.get('recipient') ?? '';
+        await replyToWhatsApp(cfg, session, recipient, data.get('body') ?? '');
+        res.writeHead(303,{location:'/whatsapp?sent=1&contact='+encodeURIComponent(recipient)}); res.end(); return;
+      } catch {
+        return html(res,400,shell({active:'whatsapp',body:'<h1>Reply not confirmed</h1><p class="msg warn">Check your credentials, company access and reply window. If the provider received the send request, check Meta before retrying to avoid a duplicate message.</p><a class="button" href="/whatsapp">Back to inbox</a>'}));
+      }
+    }
+    return json(res,405,{error:'Method not allowed'});
   }
   if (process.env.GST_LOCAL_PREVIEW === '1' && (path === '/gst' || path.startsWith('/gst/'))) {
     if (req.method === 'POST' && (req.headers.origin !== url.origin ||
