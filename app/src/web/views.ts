@@ -122,6 +122,7 @@ export function renderShell(a: {
   accountId?: string;
   body: string;
   gstVisible?: boolean;
+  whatsappVisible?: boolean;
 }): string {
   const q = a.accountId ? `?account=${encodeURIComponent(a.accountId)}` : '';
   const link = (href: string, key: string, label: string, icon: string): string =>
@@ -138,6 +139,7 @@ export function renderShell(a: {
       ${link(`/brs${q}`, 'brs', 'BRS', '▧')}
       ${link('/cash', 'cash', 'Cash', '₹')}
       ${a.gstVisible ? '<span class="nav-group">Tax</span>' + link('/gst', 'gst', 'GST', '%') : ''}
+      ${a.whatsappVisible ? '<span class="nav-group">Communications</span>' + link('/whatsapp', 'whatsapp', 'WhatsApp', '●') : ''}
     </nav>
     <span class="sidebar-note">Local finance workspace</span>
   </aside>`;
