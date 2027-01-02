@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit",
     "web": "tsx src/web/server.ts",
     "seed:demo": "tsx src/seed/demo.ts",
-    "whatsapp:webhook": "tsx src/web/whatsappWebhook.ts"
+    "whatsapp:webhook": "tsx src/web/whatsappWebhook.ts",
+    "whatsapp:demo": "tsx src/web/whatsappDemo.ts"
   },
   "dependencies": {
     "pg": "^8.13.1"
